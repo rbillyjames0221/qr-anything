@@ -15,6 +15,7 @@ class VaultStore {
   final List<Map<String,dynamic>> movements=[];
   bool history=true;
   bool dark=false;
+  bool lockEnabled=false;
   Future<void> init() async {
     final dir=await getApplicationSupportDirectory();
     await dir.create(recursive:true);
@@ -28,13 +29,13 @@ class VaultStore {
     _key=SecretKey(base64Decode(key));
     if(await _file.exists())_load(await _decrypt(await _file.readAsBytes(),_key));
   }
-  Map<String,dynamic> snapshot()=>{'version':1,'records':records,'products':products,'movements':movements,'history':history,'dark':dark};
+  Map<String,dynamic> snapshot()=>{'version':1,'records':records,'products':products,'movements':movements,'history':history,'dark':dark,'lockEnabled':lockEnabled};
   void _load(Map<String,dynamic> data){
     if(data['version']!=1)throw const FormatException('Unsupported vault version');
     List<Map<String,dynamic>> list(String k)=>(data[k] as List).map((x)=>Map<String,dynamic>.from(x as Map)).toList();
     final r=list('records'),p=list('products'),m=list('movements');
     records..clear()..addAll(r);products..clear()..addAll(p);movements..clear()..addAll(m);
-    history=data['history']!=false;dark=data['dark']==true;
+    history=data['history']!=false;dark=data['dark']==true;lockEnabled=data['lockEnabled']==true;
   }
   Future<Uint8List> _encrypt(Map<String,dynamic> data,SecretKey key)async{
     final box=await _cipher.encrypt(utf8.encode(jsonEncode(data)),secretKey:key);
@@ -65,6 +66,6 @@ class VaultStore {
   Future<void> restore(Uint8List bytes,String password)async{
     if(bytes.length<64||ascii.decode(bytes.sublist(0,4))!='QRA1')throw const FormatException('Invalid backup');
     final data=await _decrypt(bytes.sublist(36),await _backupKey(password,bytes.sublist(4,36)));
-    _load(data);await save();
+    final currentLock=lockEnabled;_load(data);lockEnabled=currentLock;await save();
   }
 }

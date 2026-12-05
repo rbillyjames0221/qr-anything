@@ -18,10 +18,20 @@ if not any(p.get("{"+ns+"}name")=="android.permission.CAMERA" for p in manifest.
 app=manifest.find("application")
 app.set("{"+ns+"}label","QR Anything")
 app.set("{"+ns+"}allowBackup","false")
+if not any(p.get("{"+ns+"}name")=="android.permission.USE_BIOMETRIC" for p in manifest.findall("uses-permission")):
+    ET.SubElement(manifest,"uses-permission",{"{"+ns+"}name":"android.permission.USE_BIOMETRIC"})
+for activity in (root/"android/app/src/main").rglob("MainActivity.kt"):
+    activity.write_text(activity.read_text().replace("FlutterActivity","FlutterFragmentActivity"))
+for styles in (root/"android/app/src/main/res").rglob("styles.xml"):
+    doc=ET.parse(styles)
+    for st in doc.getroot().findall("style"):
+        if st.get("name") in ("LaunchTheme","NormalTheme"):
+            st.set("parent","Theme.AppCompat.DayNight.NoActionBar")
+    doc.write(styles,encoding="utf-8",xml_declaration=True)
 tree.write(android,encoding="utf-8",xml_declaration=True)
 ios=root/"ios/Runner/Info.plist"
 with ios.open("rb") as f: data=plistlib.load(f)
-data.update({"CFBundleDisplayName":"QR Anything","NSCameraUsageDescription":"Scan QR codes and barcodes on your device.","NSPhotoLibraryUsageDescription":"Select images to decode locally."})
+data.update({"CFBundleDisplayName":"QR Anything","NSCameraUsageDescription":"Scan QR codes and barcodes on your device.","NSPhotoLibraryUsageDescription":"Select images to decode locally.","NSFaceIDUsageDescription":"Unlock your local QR Anything workspace."})
 with ios.open("wb") as f:plistlib.dump(data,f)
 # Minimum SDK for secure storage and camera dependencies.
 gradle=root/"android/app/build.gradle.kts"
