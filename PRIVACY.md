@@ -1,0 +1,3 @@
+# Privacy
+
+The preview is designed for local processing. It contains no advertising, telemetry or backend service. Camera frames are processed on device. Saved records are encrypted at rest with a device key; the app does not currently provide an independent biometric/PIN lock. Sensitive known payload classes are not automatically recorded, but classification cannot recognize every secret. User-requested exports, clipboard operations and printing can leave the vault. Payment codes are not verified or processed by the app. A device owner may delete local history and app data. A network audit and platform backup review are required before production privacy claims.
