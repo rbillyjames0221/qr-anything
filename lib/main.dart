@@ -24,7 +24,7 @@ Future<bool> authenticateDevice()async{
   try{
     final auth=LocalAuthentication();
     if(!await auth.isDeviceSupported())return false;
-    return await auth.authenticate(localizedReason:'Unlock QR Anything',options:const AuthenticationOptions(stickyAuth:true));
+    return await auth.authenticate(localizedReason:'Unlock QR Anything',persistAcrossBackgrounding:true);
   }catch(_){return false;}
 }
 class QrAnything extends StatefulWidget {
@@ -256,7 +256,7 @@ class _CreatePageState extends State<CreatePage>{
     try{
       var text=buildPayload(template.name,fields);
       final baseLength={'ean13':12,'ean8':7,'upcA':11}[format.name];
-      if(baseLength!=null&&text.length==baseLength&&RegExp(r'^\d+
+      if(baseLength!=null&&text.length==baseLength&&RegExp(r'^\d+$').hasMatch(text))text+=checkDigit(text);
       if(utf8.encode(text).length>16000)throw const FormatException('Payload too large');
       final writer=BarcodeWriter(format,errorCorrection:format==BarcodeFormat.qrCode?(logo!=null?ErrorCorrection.high:ecc):null,version:format==BarcodeFormat.qrCode&&version>0?version:null,gs1:gs1);
       final built=await writer.encode(text);
@@ -359,170 +359,6 @@ class ToolsPage extends StatelessWidget{
     }),SwitchListTile(title:const Text('Save ordinary scan history'),subtitle:const Text('Known sensitive content is excluded'),value:store.history,onChanged:(v)async{store.history=v;try{await onSave();}catch(_){}}),SwitchListTile(title:const Text('Dark appearance'),value:store.dark,onChanged:(v)async{store.dark=v;themeChanged();try{await onSave();}catch(_){}}),ListTile(leading:const Icon(Icons.delete_outline),title:const Text('Clear scan history'),onTap:()async{if(!await confirm(c,'Delete all automatically saved history?'))return;store.records.removeWhere((r)=>r['source']=='History');try{await onSave();}catch(_){}})])),
     panel(Column(children:[ListTile(leading:const Icon(Icons.backup_outlined),title:const Text('Encrypted backup'),onTap:()async{final password=await ask(c,'Backup password (12+ characters)',secret:true);if(password==null||!c.mounted)return;try{final data=await store.backup(password);if(c.mounted)await exportBytes(c,'qr-anything.qra',data);}catch(_){if(c.mounted)notice(c,'Backup failed. Use at least 12 characters.');}}),ListTile(leading:const Icon(Icons.restore),title:const Text('Restore encrypted backup'),subtitle:const Text('Replaces existing local workspace'),onTap:()async{if(!await confirm(c,'Restore will replace existing codes and products. Continue?')||!c.mounted)return;final picked=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['qra']);if(picked==null||!c.mounted)return;final file=picked.files.single;if(file.size>64*1024*1024){notice(c,'Backup exceeds size limit');return;}final pw=await ask(c,'Backup password',secret:true);if(pw==null)return;try{await store.restore(file.bytes??await File(file.path!).readAsBytes(),pw);await onSave();themeChanged();if(c.mounted)notice(c,'Restored');}catch(_){if(c.mounted)notice(c,'Restore failed: incorrect password, invalid file or storage error.');}})])),
     const Text('QR Anything • Preview 0.2.0\nOffline processing. No tracking or ads. Payment checks do not confirm recipient identity. Local exports leave the encrypted vault and may be accessible to other apps.'),
-  ]));
-}
-class BatchPage extends StatefulWidget{
-  const BatchPage({super.key});
-  @override State<BatchPage> createState()=>_BatchPageState();
-}
-class _BatchPageState extends State<BatchPage>{
-  final input=TextEditingController();bool busy=false,cancel=false;String status='';
-  @override void dispose(){cancel=true;input.dispose();super.dispose();}
-  Future<void> run()async{
-    final lines=input.text.split('\n').where((s)=>s.trim().isNotEmpty).toList();
-    if(lines.isEmpty||lines.length>250){setState(()=>status='Enter 1–250 nonempty lines');return;}
-    if(lines.any(sensitive)){setState(()=>status='Sensitive payloads are excluded from batch export.');return;}
-    setState((){busy=true;cancel=false;status='Starting…';});
-    try{
-      final archive=Archive();final rows=<List<String>>[['index','status']];
-      for(var i=0;i<lines.length;i++){
-        if(cancel||!mounted)return;
-        try{
-          final png=await const BarcodeWriter(BarcodeFormat.qrCode).toPng(lines[i],size:512);
-          final b=await const BarcodeReader(formats:{BarcodeFormat.qrCode}).read(png);
-          if(b?.text!=lines[i])throw StateError('Mismatch');
-          archive.addFile(ArchiveFile('code-'+(i+1).toString()+'.png',png.length,png));rows.add([(i+1).toString(),'verified']);
-        }catch(_){rows.add([(i+1).toString(),'failed']);}
-        if(mounted)setState(()=>status='Processed '+(i+1).toString()+'/'+lines.length.toString());
-      }
-      final report=utf8.encode(const ListToCsvConverter().convert(rows));
-      archive.addFile(ArchiveFile('report.csv',report.length,report));
-      final zip=ZipEncoder().encode(archive);
-      if(mounted&&!cancel)await exportBytes(context,'qr-batch.zip',Uint8List.fromList(zip));
-    }catch(_){if(mounted)setState(()=>status='Batch export failed');}
-    finally{if(mounted)setState(()=>busy=false);}
-  }
-  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Batch generator')),body:sheet(ListView(padding:const EdgeInsets.all(20),children:[const Text('Enter one payload per line. Up to 250 codes per job. Each successful PNG is decoded before export.'),const SizedBox(height:12),TextField(controller:input,maxLines:12,enabled:!busy,decoration:const InputDecoration(border:OutlineInputBorder(),hintText:'ITEM-001\nITEM-002')),const SizedBox(height:12),FilledButton(onPressed:busy?()=>setState(()=>cancel=true):run,child:Text(busy?'Cancel':'Generate ZIP')),Text(status)])));
-}
-class InventoryPage extends StatefulWidget{
-  final VaultStore store;final Future<void> Function() onSave;
-  const InventoryPage({super.key,required this.store,required this.onSave});
-  @override State<InventoryPage> createState()=>_InventoryPageState();
-}
-class _InventoryPageState extends State<InventoryPage>{
-  int quantity(String code)=>widget.store.movements.where((m)=>m['code']==code).fold(0,(a,m)=>a+(m['delta'] as int));
-  Future<void> add()async{
-    final name=await ask(context,'Product name');if(name==null||name.trim().isEmpty||!mounted)return;
-    final code=await ask(context,'Barcode or SKU');if(code==null||code.trim().isEmpty||!mounted)return;
-    if(widget.store.products.any((p)=>p['code']==code)){notice(context,'Product code already exists');return;}
-    setState(()=>widget.store.products.add({'name':name,'code':code,'at':DateTime.now().toIso8601String()}));
-    try{await widget.onSave();}catch(_){}
-  }
-  Future<void> move(String code,int sign)async{
-    final input=await ask(context,sign==1?'Stock in quantity':'Stock out quantity');
-    final n=int.tryParse(input??'');if(n==null||n<=0||n>1000000||!mounted)return;
-    if(quantity(code)+n*sign<0){notice(context,'Insufficient stock');return;}
-    setState(()=>widget.store.movements.add({'code':code,'delta':n*sign,'at':DateTime.now().toIso8601String()}));
-    try{await widget.onSave();}catch(_){}
-  }
-  String csvSafe(String v)=>RegExp(r'^[=+\-@\t\r]').hasMatch(v)?"'"+v:v;
-  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Inventory')),body:sheet(ListView(padding:const EdgeInsets.all(20),children:[title(c,'Local inventory','Stock is calculated from recorded movements.'),Wrap(spacing:8,children:[FilledButton.icon(onPressed:add,icon:const Icon(Icons.add),label:const Text('Product')),OutlinedButton(onPressed:()async{final csv=const ListToCsvConverter().convert([['code','name','stock'],for(final p in widget.store.products)[csvSafe(p['code'] as String),csvSafe(p['name'] as String),quantity(p['code'] as String)]]);await exportBytes(c,'inventory.csv',Uint8List.fromList(utf8.encode(csv)));},child:const Text('Export CSV'))]),const SizedBox(height:12),for(final p in widget.store.products)panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(p['name'] as String,style:const TextStyle(fontWeight:FontWeight.bold)),Text(p['code'] as String),Text('Stock: '+quantity(p['code'] as String).toString()),Wrap(children:[TextButton(onPressed:()=>move(p['code'] as String,1),child:const Text('Stock in')),TextButton(onPressed:()=>move(p['code'] as String,-1),child:const Text('Stock out'))])]))])));
-}
-class DeveloperPage extends StatefulWidget{
-  const DeveloperPage({super.key});
-  @override State<DeveloperPage> createState()=>_DeveloperPageState();
-}
-class _DeveloperPageState extends State<DeveloperPage>{
-  final input=TextEditingController();String output='';
-  @override void dispose(){input.dispose();super.dispose();}
-  void convert(String action){
-    try{final s=input.text;setState(()=>output=switch(action){'GTIN'=>s+checkDigit(s),'CRC16'=>crc16(s).toRadixString(16).padLeft(4,'0').toUpperCase(),'Base64 encode'=>base64Encode(utf8.encode(s)),'Base64 decode'=>utf8.decode(base64Decode(s)),'URL encode'=>Uri.encodeComponent(s),'URL decode'=>Uri.decodeComponent(s),'JSON'=>const JsonEncoder.withIndent('  ').convert(jsonDecode(s)),_=>s});}
-    catch(_){setState(()=>output='Invalid input for this operation');}
-  }
-  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Developer utilities')),body:sheet(ListView(padding:const EdgeInsets.all(20),children:[TextField(controller:input,maxLines:6,decoration:const InputDecoration(border:OutlineInputBorder(),labelText:'Input')),const SizedBox(height:12),Wrap(spacing:8,children:[for(final a in ['GTIN','CRC16','Base64 encode','Base64 decode','URL encode','URL decode','JSON'])OutlinedButton(onPressed:()=>convert(a),child:Text(a))]),panel(SelectableText(output)),TextButton(onPressed:()async{if(!await confirm(c,'Copy output to the clipboard?'))return;await Clipboard.setData(ClipboardData(text:output));},child:const Text('Copy output'))])));
-}
-).hasMatch(text))text+=checkDigit(text);
-      if(utf8.encode(text).length>16000)throw const FormatException('Payload too large');
-      final writer=BarcodeWriter(format,errorCorrection:format==BarcodeFormat.qrCode?ecc:null,gs1:gs1);
-      final built=await writer.encode(text);
-      final image=await style.toPng(built,size:size);
-      final decoded=await BarcodeReader(formats:{format}).read(image);
-      if(decoded==null||!decoded.isValid||decoded.text!=text)throw const FormatException('Export did not round-trip exactly. Check data, format or appearance.');
-      if(mounted)setState((){payload=text;symbol=built;png=image;});
-    }catch(e){if(mounted)setState(()=>error=e is FormatException?e.message:'Encoding or validation failed. Check format and payload.');}
-    finally{if(mounted)setState(()=>busy=false);}
-  }
-  Future<void> print()async{
-    final data=png;if(data==null)return;
-    if(sensitive(payload)&&!await confirm(context,'Send this sensitive code to the printing system?'))return;
-    final doc=pw.Document();doc.addPage(pw.Page(pageFormat:PdfPageFormat.a4,build:(_)=>pw.Center(child:pw.Image(pw.MemoryImage(data),width:180,height:180,fit:pw.BoxFit.contain))));
-    await Printing.layoutPdf(onLayout:(_)=>doc.save());
-  }
-  @override Widget build(BuildContext c){
-    final editor=panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      DropdownButtonFormField<PayloadTemplate>(initialValue:template,isExpanded:true,decoration:const InputDecoration(labelText:'Content type'),items:templates.map((t)=>DropdownMenuItem(value:t,child:Text(t.name))).toList(),onChanged:busy?null:(v)=>setState((){template=v!;fields.clear();clear();})),
-      const SizedBox(height:12),
-      for(final field in template.fields)Padding(padding:const EdgeInsets.only(bottom:12),child:TextFormField(key:ValueKey(template.name+field),enabled:!busy,obscureText:field=='Password'||field=='Base32 secret',decoration:InputDecoration(labelText:field,border:const OutlineInputBorder(),hintText:field=='Security'?'WPA, WEP, SAE, nopass':null),maxLines:field=='Text'||field=='Payload'||field=='JSON'?4:1,onChanged:(v){fields[field]=v;setState(clear);})),
-      DropdownButtonFormField<BarcodeFormat>(initialValue:format,isExpanded:true,decoration:const InputDecoration(labelText:'Barcode format'),items:BarcodeFormat.values.where((f)=>f.canWrite).map((f)=>DropdownMenuItem(value:f,child:Text(f.displayName,overflow:TextOverflow.ellipsis))).toList(),onChanged:busy?null:(v)=>setState((){format=v!;clear();})),
-      if(format==BarcodeFormat.qrCode)...[
-        DropdownButtonFormField<ErrorCorrection>(initialValue:ecc,decoration:const InputDecoration(labelText:'Error correction'),items:ErrorCorrection.values.map((e)=>DropdownMenuItem(value:e,child:Text(e.name))).toList(),onChanged:busy?null:(v)=>setState((){ecc=v!;clear();})),
-        DropdownButtonFormField<ModuleShape>(initialValue:shape,decoration:const InputDecoration(labelText:'Module style'),items:ModuleShape.values.map((s)=>DropdownMenuItem(value:s,child:Text(s.name))).toList(),onChanged:busy?null:(v)=>setState((){shape=v!;clear();})),
-      ],
-      SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('GS1 encoding'),value:gs1,onChanged:busy?null:(v)=>setState((){gs1=v;clear();})),
-      const Text('Foreground color'),Wrap(spacing:8,children:[for(final col in [Colors.black,const Color(0xff193a72),const Color(0xff07543c),const Color(0xff542585),const Color(0xff951833)])IconButton(tooltip:'Select color',onPressed:busy?null:()=>setState((){color=col;clear();}),icon:Icon(color==col?Icons.check_circle:Icons.circle,color:col,size:32))]),
-      Text('Export size: $size px'),Slider(value:size.toDouble(),min:512,max:2048,divisions:6,onChanged:busy?null:(v)=>setState((){size=v.round();clear();})),
-      FilledButton.icon(onPressed:busy?null:generate,icon:const Icon(Icons.auto_awesome),label:Text(busy?'Validating…':'Generate & verify')),
-      if(error.isNotEmpty)Padding(padding:const EdgeInsets.only(top:8),child:Text(error,style:TextStyle(color:Theme.of(c).colorScheme.error))),
-    ]));
-    final preview=panel(Column(children:[
-      const Text('Verified preview',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
-      const SizedBox(height:16),
-      Container(color:Colors.white,padding:const EdgeInsets.all(12),child:png==null?const SizedBox(height:230,child:Center(child:Icon(Icons.qr_code_2,size:96,color:Colors.grey))):Image.memory(png!,height:260,fit:BoxFit.contain,filterQuality:FilterQuality.none)),
-      if(png!=null)...[
-        const SizedBox(height:12),const Text('Round-trip payload matched',style:TextStyle(color:Colors.green)),
-        Wrap(spacing:8,runSpacing:8,children:[
-          OutlinedButton(onPressed:()=>addRecord(c,widget.store,widget.onSave,payload,format.name,source:'Generated'),child:const Text('Save')),
-          OutlinedButton(onPressed:()async{if(sensitive(payload)&&!await confirm(c,'Export sensitive code to a file?'))return;if(c.mounted)await exportBytes(c,'qr-anything.png',png!);},child:const Text('PNG')),
-          OutlinedButton(onPressed:()async{if(sensitive(payload)&&!await confirm(c,'Export sensitive code to a file?'))return;final svg=await style.toSvg(symbol!);if(c.mounted)await exportBytes(c,'qr-anything.svg',Uint8List.fromList(utf8.encode(svg)));},child:const Text('SVG')),
-          OutlinedButton(onPressed:print,child:const Text('Print')),
-          TextButton(onPressed:()=>inspect(c,payload),child:const Text('Inspect')),
-        ]),
-      ]else const Text('Complete the form to preview a real code.'),
-    ]));
-    return sheet(ListView(padding:const EdgeInsets.all(20),children:[title(c,'Creation studio','Design a QR code or a professional barcode. Every generated PNG is checked locally.'),LayoutBuilder(builder:(_,bounds)=>bounds.maxWidth>700?Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Expanded(child:editor),const SizedBox(width:16),Expanded(child:preview)]):Column(children:[editor,preview]))]));
-  }
-}
-class VaultPage extends StatefulWidget{
-  final VaultStore store;final Future<void> Function() onSave;
-  const VaultPage({super.key,required this.store,required this.onSave});
-  @override State<VaultPage> createState()=>_VaultPageState();
-}
-class _VaultPageState extends State<VaultPage>{
-  String search='',filter='All';
-  @override Widget build(BuildContext c){
-    final records=widget.store.records.where((r){
-      if(filter=='Favorites'&&r['favorite']!=true)return false;
-      if(filter=='Payments'&&r['kind']!='Payment')return false;
-      if(filter=='History'&&r['source']!='History')return false;
-      return (r['title'].toString()+' '+r['collection'].toString()+' '+r['kind'].toString()).toLowerCase().contains(search.toLowerCase());
-    }).toList();
-    return sheet(ListView(padding:const EdgeInsets.all(20),children:[title(c,'Code vault','Encrypted at rest on this device. No cloud synchronization.'),
-      TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Search names, collections and types',border:OutlineInputBorder()),onChanged:(v)=>setState(()=>search=v)),
-      const SizedBox(height:12),Wrap(spacing:8,children:[for(final f in ['All','Favorites','Payments','History'])ChoiceChip(label:Text(f),selected:filter==f,onSelected:(_)=>setState(()=>filter=f))]),
-      const SizedBox(height:12),
-      if(records.isEmpty)panel(const Text('No matching saved codes.')),
-      for(final r in records)panel(Row(children:[const Icon(Icons.qr_code_2,size:30),const SizedBox(width:12),Expanded(child:InkWell(onTap:()async{
-        final payload=r['payload'] as String;
-        final raw=r['raw'] as String?;
-        await showDialog<void>(context:c,builder:(d)=>AlertDialog(title:Text(r['title'].toString()),content:SizedBox(width:320,child:SingleChildScrollView(child:Column(children:[if(r['kind']=='Payment')const Text('Re-encoded original data. Check the recipient and expiry in the official provider app.'),if(raw!=null)BarcodeView.bytes(base64Decode(raw),writer:BarcodeWriter(BarcodeFormat.values.byName(r['format'] as String)),width:260)else BarcodeView(payload,writer:BarcodeWriter(BarcodeFormat.values.byName(r['format'] as String)),width:260),TextButton(onPressed:()=>inspect(d,payload),child:const Text('Inspect data'))]))),actions:[TextButton(onPressed:()=>Navigator.pop(d),child:const Text('Close'))]));
-      },child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(r['title'].toString(),style:const TextStyle(fontWeight:FontWeight.w600)),Text(r['kind'].toString()+' · '+r['collection'].toString()),Text(r['format'].toString(),style:Theme.of(c).textTheme.bodySmall)]))),IconButton(tooltip:'Favorite',icon:Icon(r['favorite']==true?Icons.star:Icons.star_border),onPressed:()async{setState(()=>r['favorite']=r['favorite']!=true);try{await widget.onSave();}catch(_){}}),PopupMenuButton<String>(onSelected:(v)async{
-        if(v=='delete'){if(!await confirm(c,'Delete this local code?'))return;widget.store.records.remove(r);}
-        else {final val=await ask(c,v=='rename'?'Code name':'Collection',initial:r[v=='rename'?'title':'collection'].toString());if(val==null)return;r[v=='rename'?'title':'collection']=val;}
-        if(mounted)setState((){});try{await widget.onSave();}catch(_){}
-      },itemBuilder:(_)=>const [PopupMenuItem(value:'rename',child:Text('Rename')),PopupMenuItem(value:'collection',child:Text('Move collection')),PopupMenuItem(value:'delete',child:Text('Delete'))])]))
-    ]));
-  }
-}
-class ToolsPage extends StatelessWidget{
-  final VaultStore store;final Future<void> Function() onSave;final VoidCallback themeChanged;
-  const ToolsPage({super.key,required this.store,required this.onSave,required this.themeChanged});
-  void open(BuildContext c,Widget page)=>Navigator.push(c,MaterialPageRoute<void>(builder:(_)=>page));
-  @override Widget build(BuildContext c)=>sheet(ListView(padding:const EdgeInsets.all(20),children:[
-    title(c,'Tools & settings','Batch generation, inventory, checksums and local backup'),
-    panel(Column(children:[ListTile(leading:const Icon(Icons.layers),title:const Text('Batch QR generation'),subtitle:const Text('One code per line → verified PNG ZIP'),onTap:()=>open(c,const BatchPage())),ListTile(leading:const Icon(Icons.inventory_2_outlined),title:const Text('Inventory'),subtitle:const Text('Product records and stock movements'),onTap:()=>open(c,InventoryPage(store:store,onSave:onSave))),ListTile(leading:const Icon(Icons.code),title:const Text('Developer utilities'),subtitle:const Text('GTIN, Base64, URL and CRC'),onTap:()=>open(c,const DeveloperPage()))])),
-    panel(Column(children:[SwitchListTile(title:const Text('Save ordinary scan history'),subtitle:const Text('Known sensitive content is excluded'),value:store.history,onChanged:(v)async{store.history=v;try{await onSave();}catch(_){}}),SwitchListTile(title:const Text('Dark appearance'),value:store.dark,onChanged:(v)async{store.dark=v;themeChanged();try{await onSave();}catch(_){}}),ListTile(leading:const Icon(Icons.delete_outline),title:const Text('Clear scan history'),onTap:()async{if(!await confirm(c,'Delete all automatically saved history?'))return;store.records.removeWhere((r)=>r['source']=='History');try{await onSave();}catch(_){}})])),
-    panel(Column(children:[ListTile(leading:const Icon(Icons.backup_outlined),title:const Text('Encrypted backup'),onTap:()async{final password=await ask(c,'Backup password (12+ characters)',secret:true);if(password==null||!c.mounted)return;try{final data=await store.backup(password);if(c.mounted)await exportBytes(c,'qr-anything.qra',data);}catch(_){if(c.mounted)notice(c,'Backup failed. Use at least 12 characters.');}}),ListTile(leading:const Icon(Icons.restore),title:const Text('Restore encrypted backup'),subtitle:const Text('Replaces existing local workspace'),onTap:()async{if(!await confirm(c,'Restore will replace existing codes and products. Continue?')||!c.mounted)return;final picked=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['qra']);if(picked==null||!c.mounted)return;final file=picked.files.single;if(file.size>64*1024*1024){notice(c,'Backup exceeds size limit');return;}final pw=await ask(c,'Backup password',secret:true);if(pw==null)return;try{await store.restore(file.bytes??await File(file.path!).readAsBytes(),pw);await onSave();themeChanged();if(c.mounted)notice(c,'Restored');}catch(_){if(c.mounted)notice(c,'Restore failed: incorrect password, invalid file or storage error.');}})])),
-    const Text('QR Anything • Preview 0.1.0\nOffline processing. No tracking or ads. Payment checks do not confirm recipient identity. Local exports leave the encrypted vault and may be accessible to other apps.'),
   ]));
 }
 class BatchPage extends StatefulWidget{

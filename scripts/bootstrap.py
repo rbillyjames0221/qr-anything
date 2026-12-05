@@ -38,3 +38,12 @@ gradle=root/"android/app/build.gradle.kts"
 if gradle.exists():
     s=gradle.read_text().replace("minSdk = flutter.minSdkVersion","minSdk = 24")
     gradle.write_text(s)
+
+# Compatibility with newer MSVC headers for native plugins.
+cmake=root/"windows/CMakeLists.txt"
+s=cmake.read_text()
+if "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS" not in s:
+    lines=s.splitlines()
+    idx=next(i for i,line in enumerate(lines) if line.startswith("project("))
+    lines.insert(idx+1,"add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)")
+    cmake.write_text("\n".join(lines)+"\n")
